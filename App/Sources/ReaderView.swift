@@ -74,7 +74,8 @@ struct ReaderView: View {
   @StateObject private var model: ReaderViewModel
   @StateObject private var annotationModel: ReaderAnnotationViewModel
   @StateObject private var drawingModel: ReaderDrawingModel
-  @State private var columnVisibility: NavigationSplitViewVisibility = .all
+  /// Documents open with the sidebar collapsed. The sidebar controls reveal it.
+  @State private var columnVisibility: NavigationSplitViewVisibility = .detailOnly
   @State private var sidebarMode: ReaderSidebarMode = .thumbnails
   @State private var isCompactSidebarPresented = false
   @State private var isSearchPresented = false
@@ -94,7 +95,6 @@ struct ReaderView: View {
     _model = StateObject(wrappedValue: ReaderViewModel(session: session, library: library))
     _annotationModel = StateObject(wrappedValue: ReaderAnnotationViewModel(session: session))
     _drawingModel = StateObject(wrappedValue: ReaderDrawingModel(session: session))
-    _columnVisibility = State(initialValue: Self.defaultColumnVisibility(landscape: Self.sceneIsLandscape()))
     self.onClose = onClose
     self.onDragClose = nil
   }
@@ -103,7 +103,6 @@ struct ReaderView: View {
     _model = StateObject(wrappedValue: tab.model)
     _annotationModel = StateObject(wrappedValue: tab.annotations)
     _drawingModel = StateObject(wrappedValue: tab.drawings)
-    _columnVisibility = State(initialValue: Self.defaultColumnVisibility(landscape: Self.sceneIsLandscape()))
     self.onClose = onClose
     self.onDragClose = onDragClose
   }
@@ -131,21 +130,6 @@ struct ReaderView: View {
       model.releaseDetachedResources()
       drawings.releaseDetachedCanvases()
     }
-  }
-
-  private static func defaultColumnVisibility(landscape: Bool) -> NavigationSplitViewVisibility {
-    landscape ? .all : .detailOnly
-  }
-
-  /// Best guess before the first layout: the split view applies its initial
-  /// visibility reliably but can drop a change made while it first lays out.
-  private static func sceneIsLandscape() -> Bool {
-    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-    guard let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first else {
-      return true
-    }
-    let size = scene.coordinateSpace.bounds.size
-    return size.width > size.height
   }
 
   var body: some View {

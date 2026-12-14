@@ -48,6 +48,20 @@ final class ReaderSmokeUITests: XCTestCase {
   }
 
   @MainActor
+  func testSidebarStartsCollapsedInLandscape() throws {
+    try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "iPad split sidebar")
+    XCUIDevice.shared.orientation = .landscapeLeft
+    defer { XCUIDevice.shared.orientation = .portrait }
+    let app = XCUIApplication()
+    app.launchArguments = ["-PMROpenPDF", "sample.pdf"]
+    app.launch()
+    XCTAssertTrue(pageLine(in: app).waitForExistence(timeout: 30), "Reader did not open")
+    let close = app.buttons["reader.closeDocument"].firstMatch
+    let hidden = NSPredicate(format: "exists == false OR isHittable == false")
+    XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: hidden, object: close)], timeout: 5), .completed)
+  }
+
+  @MainActor
   func testSwipeToToggleSidebar() throws {
     try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "iPad split sidebar")
     XCUIDevice.shared.orientation = .portrait
@@ -64,9 +78,8 @@ final class ReaderSmokeUITests: XCTestCase {
       XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: close)], timeout: 5), .completed)
     }
     waitForSidebar(hidden)
-    let sidebarButton = app.buttons.matching(
-      NSPredicate(format: "identifier == %@ OR label CONTAINS[c] %@", "ToggleSidebar", "Sidebar")
-    ).firstMatch
+    // The reader hides the system toggle and shows its own sidebar button.
+    let sidebarButton = app.buttons["reader.toggleSidebar"].firstMatch
     XCTAssertTrue(sidebarButton.waitForExistence(timeout: 5))
     sidebarButton.tap()
     waitForSidebar(visible)
