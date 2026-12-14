@@ -577,15 +577,17 @@ private func temporaryDocument(
   )
   #expect(!decodedDefaults.reuseTranslations)
   #expect(!decodedDefaults.ignoreCache)
+  #expect(!decodedDefaults.skipReferences)
 
   let directory = try temporaryLibraryDirectory()
   defer { try? FileManager.default.removeItem(at: directory) }
   let store = PreferencesStore(directory: directory)
-  let preferences = ReaderPreferences(reuseTranslations: true, ignoreCache: true)
+  let preferences = ReaderPreferences(reuseTranslations: true, ignoreCache: true, skipReferences: true)
   try store.save(preferences)
   let loaded = store.load()
   #expect(loaded.reuseTranslations)
   #expect(loaded.ignoreCache)
+  #expect(loaded.skipReferences)
   #expect(loaded == preferences)
 }
 

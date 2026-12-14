@@ -91,7 +91,7 @@ public final class RecentsStore: @unchecked Sendable {
   public func list() -> [RecentDocument] {
     lock.withLock {
       let documents = file.read() ?? []
-      let deduplicated = deduplicate(documents)
+      let deduplicated = deduplicate(documents, urls: BookmarkURLCache(store: self))
       if deduplicated != documents {
         try? file.write(deduplicated)
       }
@@ -108,7 +108,8 @@ public final class RecentsStore: @unchecked Sendable {
       let incomingIndex = allDocuments.count - 1
       let matchingIndices = connectedComponent(
         containing: incomingIndex,
-        in: allDocuments
+        in: allDocuments,
+        urls: BookmarkURLCache(store: self)
       )
       let merged = merge(
         allDocuments,
@@ -174,14 +175,15 @@ public final class RecentsStore: @unchecked Sendable {
   ) -> RecentDocument? {
     lock.withLock {
       let documents = file.read() ?? []
-      let deduplicated = deduplicate(documents)
+      let urls = BookmarkURLCache(store: self)
+      let deduplicated = deduplicate(documents, urls: urls)
       if deduplicated != documents {
         try? file.write(deduplicated)
       }
 
       let canonicalURL = canonicalURL(for: url)
       let candidates = deduplicated.enumerated().filter { _, document in
-        let urlMatches = resolvedBookmarkURL(for: document) == canonicalURL
+        let urlMatches = urls.url(for: document) == canonicalURL
         let hashMatches = sourceIdentity == nil && document.sourceIdentity == nil
           && contentHash != nil && document.contentHash == contentHash
         let sourceMatches = sourceIdentity != nil && document.sourceIdentity == sourceIdentity
@@ -304,20 +306,35 @@ public final class RecentsStore: @unchecked Sendable {
       .standardizedFileURL
   }
 
-  private func resolvedBookmarkURL(for document: RecentDocument) -> URL? {
-    guard let url = try? resolveBookmarkData(document.bookmarkData) else { return nil }
-    return canonicalURL(for: url)
+  /// Resolving a bookmark touches the file system and costs milliseconds on
+  /// device. Matching compares every pair of recents, so one operation
+  /// resolves each bookmark once instead of once per comparison.
+  private final class BookmarkURLCache {
+    private unowned let store: RecentsStore
+    private var resolved: [Data: URL?] = [:]
+
+    init(store: RecentsStore) {
+      self.store = store
+    }
+
+    func url(for document: RecentDocument) -> URL? {
+      if let cached = resolved[document.bookmarkData] { return cached }
+      let url = (try? store.resolveBookmarkData(document.bookmarkData)).map(store.canonicalURL(for:))
+      resolved[document.bookmarkData] = .some(url)
+      return url
+    }
   }
 
   private func documentsMatch(
     _ lhs: RecentDocument,
-    _ rhs: RecentDocument
+    _ rhs: RecentDocument,
+    urls: BookmarkURLCache
   ) -> Bool {
     if lhs.id == rhs.id {
       return true
     }
-    if let lhsURL = resolvedBookmarkURL(for: lhs),
-       let rhsURL = resolvedBookmarkURL(for: rhs),
+    if let lhsURL = urls.url(for: lhs),
+       let rhsURL = urls.url(for: rhs),
        lhsURL == rhsURL {
       return true
     }
@@ -339,13 +356,14 @@ public final class RecentsStore: @unchecked Sendable {
 
   private func connectedComponent(
     containing index: Int,
-    in documents: [RecentDocument]
+    in documents: [RecentDocument],
+    urls: BookmarkURLCache
   ) -> Set<Int> {
     var component = Set([index])
     var pending = [index]
     while let current = pending.popLast() {
       for candidate in documents.indices where !component.contains(candidate) {
-        guard documentsMatch(documents[current], documents[candidate]) else { continue }
+        guard documentsMatch(documents[current], documents[candidate], urls: urls) else { continue }
         component.insert(candidate)
         pending.append(candidate)
       }
@@ -393,12 +411,12 @@ public final class RecentsStore: @unchecked Sendable {
     return merged
   }
 
-  private func deduplicate(_ documents: [RecentDocument]) -> [RecentDocument] {
+  private func deduplicate(_ documents: [RecentDocument], urls: BookmarkURLCache) -> [RecentDocument] {
     guard documents.count > 1 else { return documents }
     var visited = Set<Int>()
     var result: [RecentDocument] = []
     for index in documents.indices where !visited.contains(index) {
-      let component = connectedComponent(containing: index, in: documents)
+      let component = connectedComponent(containing: index, in: documents, urls: urls)
       visited.formUnion(component)
       if component.count == 1 {
         result.append(documents[index])

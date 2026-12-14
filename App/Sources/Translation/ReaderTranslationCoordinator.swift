@@ -697,6 +697,7 @@ final class ReaderTranslationCoordinator: ObservableObject, ReaderPageOverlayPro
       String(forceRetranslation),
       String(preferences.reuseTranslations),
       String(preferences.ignoreCache),
+      String(preferences.skipReferences),
       preferences.translationService.rawValue,
       preferences.sourceLanguage,
       preferences.targetLanguage,
@@ -1279,9 +1280,18 @@ final class ReaderTranslationCoordinator: ObservableObject, ReaderPageOverlayPro
     remoteTasks[pageIndex] = Task { @MainActor [weak self] in
       guard let self else { return }
       var result: Data?
+      // Pages after the start of the reference list skip the math kernel. The Ultra fast
+      // fallback below then leaves every paragraph on them untranslated.
+      var skipsReferencesPage = false
+      if value.skipReferences, let pipeline = self.pipeline,
+         let start = try? await pipeline.referencesStart(through: pageIndex + 1),
+         start <= pageIndex {
+        skipsReferencesPage = true
+      }
+      guard !Task.isCancelled, currentGeneration == generation else { return }
       // Restore cached math pages before connectivity checks so reopening a
       // document can reuse completed pages while its server is offline.
-      if !ignoreCache {
+      if !ignoreCache, !skipsReferencesPage {
         if usesRemotePreciseKernel(value) {
           result = try? await mathTranslator.translatePage(
             document: document, pageIndex: pageIndex,
@@ -1303,7 +1313,8 @@ final class ReaderTranslationCoordinator: ObservableObject, ReaderPageOverlayPro
         }
       }
       guard !Task.isCancelled, currentGeneration == generation else { return }
-      if result == nil, usesRemotePreciseKernel(value), await remoteClient.health(value.remoteKernelURL).ok {
+      if result == nil, !skipsReferencesPage, usesRemotePreciseKernel(value),
+        await remoteClient.health(value.remoteKernelURL).ok {
         do {
           result = try await mathTranslator.translatePage(
             document: document,
@@ -1327,7 +1338,7 @@ final class ReaderTranslationCoordinator: ObservableObject, ReaderPageOverlayPro
       guard !Task.isCancelled, currentGeneration == generation else { return }
 
       let companionURL = normalizeCompanionURL(value.companionURL)
-      let pairingCode = companionURL.isEmpty
+      let pairingCode = companionURL.isEmpty || skipsReferencesPage
         ? ""
         : (try? await credentialStore.read(account: companionPairingCodeAccount)) ?? ""
       let companion = mathTranslator.companionClient
@@ -1387,7 +1398,8 @@ final class ReaderTranslationCoordinator: ObservableObject, ReaderPageOverlayPro
       translationMode: preferences.translationMode,
       forceRetranslation: ignoresCache,
       reuseTranslations: preferences.reuseTranslations,
-      cacheScope: cacheScope
+      cacheScope: cacheScope,
+      skipReferences: preferences.skipReferences
     )
   }
 

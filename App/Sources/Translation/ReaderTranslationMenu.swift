@@ -261,6 +261,11 @@ struct ReaderTranslationMenu: View {
         Label(L10n.string("advanced.options.ignore_cache.label"), systemImage: "arrow.clockwise.circle")
       }
       .accessibilityIdentifier("reader.ignoreCache")
+
+      Toggle(isOn: preference(\.skipReferences)) {
+        Label(L10n.string("ios.skipReferences"), systemImage: "text.badge.xmark")
+      }
+      .accessibilityIdentifier("reader.skipReferences")
     }
   }
 

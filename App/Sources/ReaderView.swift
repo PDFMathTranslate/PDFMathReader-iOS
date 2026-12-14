@@ -804,7 +804,7 @@ private struct ReaderDetail: View {
           model.library.savePreferences(preferences)
         }
       )) {
-        Label(L10n.string("reader.keepAwakeWhileReading"), systemImage: "sun.max")
+        Label(L10n.string("ios.keepAwakeWhileReading"), systemImage: "sun.max")
       }
       .accessibilityIdentifier("reader.keepAwakeWhileReading")
 
@@ -1055,6 +1055,7 @@ private struct ReaderSidebar: View {
           model: annotations,
           drawings: drawings,
           pdfViewReference: model.pdfViewReference,
+          reader: model,
           onJump: model.goToPage
         )
         .padding(.horizontal, 8)

@@ -39,6 +39,14 @@
     "zh-CN": "适合宽度",
     "zh-TW": "符合寬度"
   },
+  "menu.extra.messages.Fit Height": {
+    "es": "Ajustar a la altura",
+    "fr": "Ajuster à la hauteur",
+    "ja": "高さに合わせる",
+    "ko": "높이에 맞추기",
+    "zh-CN": "适合高度",
+    "zh-TW": "符合高度"
+  },
   "menu.extra.messages.Go": {
     "es": "Ir",
     "fr": "Aller",

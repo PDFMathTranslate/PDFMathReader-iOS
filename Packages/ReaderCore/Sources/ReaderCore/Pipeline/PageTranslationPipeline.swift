@@ -31,6 +31,9 @@ public struct PageTranslationSettings: Hashable, Sendable {
   public var reuseTranslations: Bool
   public var cacheScope: String
   public var minimumTextLength: Int
+  /// Leaves the reference list untranslated: pages after the page where it starts are
+  /// skipped, and that page keeps only the paragraphs before the heading.
+  public var skipReferences: Bool
 
   public init(
     documentID: String = "",
@@ -43,7 +46,8 @@ public struct PageTranslationSettings: Hashable, Sendable {
     forceRetranslation: Bool = false,
     reuseTranslations: Bool = false,
     cacheScope: String = "",
-    minimumTextLength: Int = 2
+    minimumTextLength: Int = 2,
+    skipReferences: Bool = false
   ) {
     self.documentID = documentID
     self.sourceLanguage = sourceLanguage
@@ -56,6 +60,7 @@ public struct PageTranslationSettings: Hashable, Sendable {
     self.reuseTranslations = reuseTranslations
     self.cacheScope = cacheScope
     self.minimumTextLength = max(0, minimumTextLength)
+    self.skipReferences = skipReferences
   }
 
   public var queueContext: TranslationQueueContext {
@@ -175,6 +180,10 @@ public actor PageTranslationPipeline {
   private var lastSettingsByPage: [Int: PageTranslationSettings] = [:]
   private var layoutBytes = 0
   private var isClosed = false
+  /// One-based page where the reference list starts, once found.
+  private var referencesStartPage: Int?
+  /// Last one-based page scanned without a references heading.
+  private var referencesScannedThrough = 0
 
   public init(
     documentData: Data,
@@ -407,6 +416,15 @@ public actor PageTranslationPipeline {
         previousState: previousState,
         previousSettings: previousSettings
       )
+      if settings.skipReferences,
+         let start = try await referencesStart(through: oneBasedPage) {
+        let kept = start < oneBasedPage
+          ? Set<Int>()
+          : Set(ReferencesSection.indicesBeforeReferences(paragraphs))
+        for index in values.indices where !kept.contains(index) {
+          values[index] = PageTranslationParagraph(paragraph: values[index].paragraph, status: .skipped)
+        }
+      }
       update(pageIndex: pageIndex, status: .translating, paragraphs: values, error: nil)
       try await translate(
         pageIndex: pageIndex,
@@ -507,6 +525,44 @@ public actor PageTranslationPipeline {
         status: .queued
       )
     }
+  }
+
+  /// The one-based page where the reference list starts, if it starts at or before
+  /// `oneBasedPage`. Only the second half of the document is searched.
+  public func referencesStart(through oneBasedPage: Int) async throws -> Int? {
+    if let start = referencesStartPage { return start <= oneBasedPage ? start : nil }
+    var number = max(ReferencesSection.firstSearchedPage(pageCount: pageCount), referencesScannedThrough + 1)
+    while number <= min(oneBasedPage, pageCount) {
+      try Task.checkCancellation()
+      if let start = referencesStartPage { return start <= oneBasedPage ? start : nil }
+      if pageHasReferencesHeading(number - 1) {
+        if referencesStartPage.map({ number < $0 }) ?? true { referencesStartPage = number }
+        return referencesStartPage
+      }
+      referencesScannedThrough = max(referencesScannedThrough, number)
+      number += 1
+      // Long scans share the actor with visible-page work.
+      await Task.yield()
+    }
+    return nil
+  }
+
+  /// Uses the cached layout when present. Otherwise extracts embedded text only: running
+  /// OCR across half a scanned document just to find a heading would cost too much.
+  private func pageHasReferencesHeading(_ pageIndex: Int) -> Bool {
+    let paragraphs: [LayoutParagraph]
+    if let cached = layoutCache[pageIndex] {
+      paragraphs = cached.paragraphs
+    } else {
+      guard let page = document.page(at: pageIndex) else { return false }
+      let items = extractor.extract(page: page, pageNumber: pageIndex + 1)
+      guard !items.isEmpty else { return false }
+      paragraphs = LayoutEngine.paragraphs(
+        items: items,
+        pageHeight: Double(page.bounds(for: .cropBox).height)
+      )
+    }
+    return paragraphs.contains { ReferencesSection.isReferencesHeading($0.text) }
   }
 
   private func touchLayout(_ pageIndex: Int) {

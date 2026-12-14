@@ -37,7 +37,8 @@ extension EnvironmentValues {
 struct ReaderWorkspace: View {
   @EnvironmentObject private var library: LibraryModel
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-  @StateObject private var tabs = ReaderTabsModel()
+  @StateObject private var tabs: ReaderTabsModel
+  @ObservedObject private var closedTabHistory: ReaderTabsModel.ClosedHistory
   @StateObject private var handoff = ReaderHandoffCoordinator()
   @State private var launchState = ReaderWorkspaceLaunchState()
   @State private var isRestoringWorkspace = false
@@ -53,11 +54,14 @@ struct ReaderWorkspace: View {
   let restorationFallback: ReaderWindowValue?
 
   init(
+    closedTabHistory: ReaderTabsModel.ClosedHistory,
     initialSession: DocumentSession? = nil,
     onEmpty: (() -> Void)? = nil,
     restoreSavedWorkspace: Bool = true,
     restorationFallback: ReaderWindowValue? = nil
   ) {
+    self.closedTabHistory = closedTabHistory
+    _tabs = StateObject(wrappedValue: ReaderTabsModel(closedHistory: closedTabHistory))
     self.initialSession = initialSession
     self.onEmpty = onEmpty
     self.restoreSavedWorkspace = restoreSavedWorkspace
@@ -65,6 +69,8 @@ struct ReaderWorkspace: View {
   }
 
   var body: some View {
+    let isBusy = isClosingComputerDocument || handoff.isTransferring || library.epubConversionsInProgress > 0
+    let canUseTabCommands = !isBusy && !isRestoringWorkspace
     VStack(spacing: 0) {
       if let selected = tabs.selectedTab {
         reader(for: selected).id(selected.id)
@@ -82,7 +88,17 @@ struct ReaderWorkspace: View {
         if tabs.tabs.count > 1 { tabStrip }
       })
     })
-    .disabled(isClosingComputerDocument || handoff.isTransferring || library.epubConversionsInProgress > 0)
+    .focusedSceneValue(\.readerTabCommands, ReaderTabCommands(
+      canReopen: canUseTabCommands && closedTabHistory.canReopen,
+      canSwitch: canUseTabCommands && tabs.tabs.count > 1,
+      reopen: {
+        launchState.explicitOpenReceived = true
+        launchState.resolved = true
+        Task { await tabs.reopenClosedTab(library: library) }
+      },
+      selectAdjacent: { tabs.selectAdjacentTab(movingForward: $0) }
+    ))
+    .disabled(isBusy)
     .overlay {
       if library.epubConversionsInProgress > 0 {
         ProgressView(L10n.string("ios.preparingEPUB"))

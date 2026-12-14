@@ -13,6 +13,7 @@ struct PDFMathReaderApp: App {
         .environment(\.locale, L10n.locale)
         .environment(\.layoutDirection, L10n.isRightToLeft ? .rightToLeft : .leftToRight)
     }
+    .commands { ReaderCommandMenu() }
 
     WindowGroup(for: ReaderWindowValue.self) { $value in
       if let value {

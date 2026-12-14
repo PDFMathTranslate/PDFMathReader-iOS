@@ -30,8 +30,10 @@ struct SceneSessionReader: UIViewRepresentable {
 }
 
 struct RootView: View {
+  @EnvironmentObject private var library: LibraryModel
+
   var body: some View {
-    ReaderWorkspace()
+    ReaderWorkspace(closedTabHistory: library.closedTabHistory)
       .background(SceneSessionReader { LibraryScene.session = $0 })
   }
 }
@@ -50,6 +52,7 @@ struct ReaderWindow: View {
     Group {
       if let session {
         ReaderWorkspace(
+          closedTabHistory: library.closedTabHistory,
           initialSession: session,
           onEmpty: closeDocument,
           restoreSavedWorkspace: false
@@ -57,7 +60,11 @@ struct ReaderWindow: View {
       } else if isExplicitHandoff == false {
         // Let ReaderWorkspace inspect its saved tab snapshot first. The value
         // from UIKit is only a fallback when no saved workspace is available.
-        ReaderWorkspace(onEmpty: closeDocument, restorationFallback: value)
+        ReaderWorkspace(
+          closedTabHistory: library.closedTabHistory,
+          onEmpty: closeDocument,
+          restorationFallback: value
+        )
       } else if let failure {
         // The library window's alert may be hidden; report the failure here
         // instead of spinning forever.

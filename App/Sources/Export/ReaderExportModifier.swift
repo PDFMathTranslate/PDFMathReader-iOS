@@ -298,8 +298,8 @@ extension View {
 }
 
 /// The system sheet owns AirDrop discovery, recipient selection, and transfer.
-/// Sharing a file URL transfers the PDF bytes, never a sandbox-local path.
-private struct ReaderSystemShareSheet: UIViewControllerRepresentable {
+/// Passing a file URL lets the share sheet transfer the file itself.
+struct ReaderSystemShareSheet: UIViewControllerRepresentable {
   let url: URL
 
   func makeUIViewController(context: Context) -> UIActivityViewController {

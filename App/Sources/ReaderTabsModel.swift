@@ -30,8 +30,29 @@ final class ReaderTab: Identifiable {
 
 @MainActor
 final class ReaderTabsModel: ObservableObject {
+  @MainActor
+  final class ClosedHistory: ObservableObject {
+    private static let limit = 20
+    @Published private var entries: [ReaderWindowValue] = []
+    @Published fileprivate var isReopening = false
+
+    var canReopen: Bool { !entries.isEmpty && !isReopening }
+
+    fileprivate func push(_ value: ReaderWindowValue) {
+      entries.append(value)
+      if entries.count > Self.limit { entries.removeFirst() }
+    }
+
+    fileprivate func pop() -> ReaderWindowValue? { entries.popLast() }
+  }
+
   @Published private(set) var tabs: [ReaderTab] = []
   @Published private(set) var selectedID: String?
+  private let closedHistory: ClosedHistory
+
+  init(closedHistory: ClosedHistory = ClosedHistory()) {
+    self.closedHistory = closedHistory
+  }
 
   var selectedTab: ReaderTab? {
     guard let selectedID else { return nil }
@@ -60,10 +81,39 @@ final class ReaderTabsModel: ObservableObject {
     selectedID = id
   }
 
+  func selectAdjacentTab(movingForward: Bool) {
+    guard tabs.count > 1 else { return }
+    guard let index = tabs.firstIndex(where: { $0.id == selectedID }) else {
+      select(tabs[movingForward ? 0 : tabs.count - 1].id)
+      return
+    }
+    let offset = movingForward ? 1 : -1
+    select(tabs[(index + offset + tabs.count) % tabs.count].id)
+  }
+
+  func reopenClosedTab(library: LibraryModel) async {
+    guard closedHistory.canReopen else { return }
+    closedHistory.isReopening = true
+    defer { closedHistory.isReopening = false }
+
+    while !Task.isCancelled, let entry = closedHistory.pop() {
+      if tabs.contains(where: { $0.id == entry.documentID }) {
+        select(entry.documentID)
+        return
+      }
+      if let session = await library.reopenClosedTab(entry) {
+        open(session, library: library)
+        return
+      }
+    }
+  }
+
   func close(_ id: String, showStartPage: Bool = false) {
     guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
     let wasSelected = selectedID == id
-    tabs[index].persistModelIfInitialized()
+    let tab = tabs[index]
+    tab.persistModelIfInitialized()
+    closedHistory.push(ReaderWindowValue(documentID: tab.id, url: tab.session.url))
 
     tabs.remove(at: index)
     if showStartPage {

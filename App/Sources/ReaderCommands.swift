@@ -10,6 +10,8 @@ extension Notification.Name {
 }
 
 struct ReaderCommandMenu: Commands {
+  @FocusedValue(\.readerTabCommands) private var tabCommands
+
   var body: some Commands {
     CommandMenu(L10n.string("ios.reader")) {
       Button(L10n.string("menu.extra.messages.Next Page")) {
@@ -43,8 +45,33 @@ struct ReaderCommandMenu: Commands {
         NotificationCenter.default.post(name: .readerOpenSearch, object: ReaderCommandRouter.shared.activeModel)
       }
       .keyboardShortcut("f", modifiers: [.command])
+
+      Divider()
+
+      Button(L10n.string("ios.reopenClosedTab")) { tabCommands?.reopen() }
+        .keyboardShortcut("t", modifiers: [.command, .shift])
+        .disabled(tabCommands?.canReopen != true)
+
+      Button(L10n.string("menu.tabs.Show Previous Tab")) { tabCommands?.selectAdjacent(false) }
+        .keyboardShortcut(.tab, modifiers: [.control, .shift])
+        .disabled(tabCommands?.canSwitch != true)
+
+      Button(L10n.string("menu.tabs.Show Next Tab")) { tabCommands?.selectAdjacent(true) }
+        .keyboardShortcut(.tab, modifiers: [.control])
+        .disabled(tabCommands?.canSwitch != true)
     }
   }
+}
+
+struct ReaderTabCommands {
+  let canReopen: Bool
+  let canSwitch: Bool
+  let reopen: @MainActor () -> Void
+  let selectAdjacent: @MainActor (Bool) -> Void
+}
+
+extension FocusedValues {
+  @Entry var readerTabCommands: ReaderTabCommands?
 }
 
 @MainActor

@@ -52,6 +52,7 @@ final class LibraryModel: ObservableObject {
   let recentsStore: RecentsStore
   let readingStateStore: ReadingStateStore
   let preferencesStore: PreferencesStore
+  let closedTabHistory = ReaderTabsModel.ClosedHistory()
 
   @Published private(set) var recents: [RecentDocument]
   @Published private(set) var preferences: ReaderPreferences
@@ -95,12 +96,18 @@ final class LibraryModel: ObservableObject {
   private var uiLanguageOverride: String?
   #endif
 
-  func makeSession(for url: URL, computerAuthorized: Bool = false, displayTitle: String? = nil, allowWidthAlignment: Bool = true) async -> DocumentSession? {
+  func makeSession(
+    for url: URL,
+    computerAuthorized: Bool = false,
+    displayTitle: String? = nil,
+    allowWidthAlignment: Bool = true,
+    reportsErrors: Bool = true
+  ) async -> DocumentSession? {
     if !computerAuthorized, computerDocuments.handles(url) {
       return await computerDocuments.reopen(url, library: self)
     }
     guard url.isFileURL else {
-      lastError = L10n.string("ios.localPDFOnly")
+      if reportsErrors { lastError = L10n.string("ios.localPDFOnly") }
       return nil
     }
 
@@ -122,11 +129,13 @@ final class LibraryModel: ObservableObject {
           fontName: preferences.translationFont, serif: preferences.translationSerif
         )
         try Task.checkCancellation()
-        return await makeSession(for: pdfURL, displayTitle: displayTitle ?? url.lastPathComponent)
+        return await makeSession(
+          for: pdfURL, displayTitle: displayTitle ?? url.lastPathComponent, reportsErrors: reportsErrors
+        )
       } catch is CancellationError {
         return nil
       } catch {
-        lastError = L10n.string("ios.epubOpenFailed", error.localizedDescription)
+        if reportsErrors { lastError = L10n.string("ios.epubOpenFailed", error.localizedDescription) }
         return nil
       }
     }
@@ -164,7 +173,7 @@ final class LibraryModel: ObservableObject {
       contentHash = prepared.2
       transferredState = prepared.1
     } catch {
-      lastError = L10n.string("ios.pdfReadFailed")
+      if reportsErrors { lastError = L10n.string("ios.pdfReadFailed") }
       return nil
     }
 
@@ -184,7 +193,7 @@ final class LibraryModel: ObservableObject {
           guard !Task.isCancelled else { return nil }
           if let session = await makeSession(
             for: alignedURL, displayTitle: displayTitle ?? previous?.title ?? url.lastPathComponent,
-            allowWidthAlignment: false
+            allowWidthAlignment: false, reportsErrors: reportsErrors
           ) {
             if previous != nil, session.id != id {
               if previous?.pinned == true { recents = try recentsStore.setPinned(true, for: session.id) }
@@ -198,7 +207,7 @@ final class LibraryModel: ObservableObject {
       } catch {
         // Alignment is an optional import enhancement. An unsupported PDF or
         // damaged sidecar must not prevent reading the unchanged original.
-        lastError = error.localizedDescription
+        if reportsErrors { lastError = error.localizedDescription }
       }
     }
     // A received PDF restores its reading position once. Reopening a local
@@ -207,7 +216,7 @@ final class LibraryModel: ObservableObject {
       do {
         try readingStateStore.save(transferredState, for: id)
       } catch {
-        lastError = error.localizedDescription
+        if reportsErrors { lastError = error.localizedDescription }
         return nil
       }
     }
@@ -234,7 +243,7 @@ final class LibraryModel: ObservableObject {
     do {
       recents = try recentsStore.upsert(record)
     } catch {
-      lastError = L10n.string("error.saveRecentHistory")
+      if reportsErrors { lastError = L10n.string("error.saveRecentHistory") }
       return nil
     }
     return DocumentSession(id: id, title: title, url: url, access: access)
@@ -303,17 +312,17 @@ final class LibraryModel: ObservableObject {
     return computerDocuments.handles(url)
   }
 
-  func makeSession(for recent: RecentDocument) async -> DocumentSession? {
+  func makeSession(for recent: RecentDocument, reportsErrors: Bool = true) async -> DocumentSession? {
     guard !recent.bookmarkData.isEmpty else {
-      lastError = L10n.string("ios.missingBookmark")
+      if reportsErrors { lastError = L10n.string("ios.missingBookmark") }
       return nil
     }
 
     do {
       let url = try recentsStore.resolveBookmarkData(recent.bookmarkData)
-      return await makeSession(for: url)
+      return await makeSession(for: url, reportsErrors: reportsErrors)
     } catch {
-      lastError = L10n.string("ios.pdfUnavailableFromFiles")
+      if reportsErrors { lastError = L10n.string("ios.pdfUnavailableFromFiles") }
       return nil
     }
   }
@@ -370,13 +379,25 @@ final class LibraryModel: ObservableObject {
     if let session = pendingWindowSessions.removeValue(forKey: value.documentID) {
       return session
     }
+    return await savedSession(for: value, fallbackURL: fallbackURL, reportsErrors: true)
+  }
+
+  func reopenClosedTab(_ value: ReaderWindowValue) async -> DocumentSession? {
+    await savedSession(
+      for: value, fallbackURL: ReaderWindow.relocatedIntoCurrentContainer(value.url), reportsErrors: false
+    )
+  }
+
+  private func savedSession(
+    for value: ReaderWindowValue, fallbackURL: URL, reportsErrors: Bool
+  ) async -> DocumentSession? {
     if let recent = recentsStore.document(id: value.documentID),
        !recent.bookmarkData.isEmpty,
-       let session = await makeSession(for: recent) {
+       let session = await makeSession(for: recent, reportsErrors: reportsErrors) {
       return session
     }
-    lastError = nil
-    return await makeSession(for: fallbackURL)
+    if reportsErrors { lastError = nil }
+    return await makeSession(for: fallbackURL, reportsErrors: reportsErrors)
   }
 
   func refreshRecents() {

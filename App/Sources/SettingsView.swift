@@ -111,6 +111,8 @@ struct SettingsView: View {
             .accessibilityIdentifier("settings.reuseTranslations")
           Toggle(L10n.string("advanced.options.ignore_cache.label"), isOn: $draft.ignoreCache)
             .accessibilityIdentifier("settings.ignoreCache")
+          Toggle(L10n.string("ios.skipReferences"), isOn: $draft.skipReferences)
+            .accessibilityIdentifier("settings.skipReferences")
           NavigationLink {
             GlossaryEditorView(libraries: $draft.glossaries)
           } label: {
@@ -122,6 +124,7 @@ struct SettingsView: View {
           VStack(alignment: .leading, spacing: 4) {
             Text(L10n.string("settings.reuseTranslationsDescription"))
             Text(L10n.string("advanced.options.ignore_cache.help"))
+            Text(L10n.string("ios.skipReferencesDescription"))
           }
         }
 

@@ -58,6 +58,8 @@ public struct ReaderPreferences: Codable, Hashable, Sendable {
   public var defaultPageCropY: Double
   public var reuseTranslations: Bool
   public var ignoreCache: Bool
+  /// Leaves the reference list untranslated (desktop `skipReferences`).
+  public var skipReferences: Bool
   public var translationMode: TranslationMode
   /// Compatibility alias for callers that only distinguish full-document mode.
   /// Setting false selects reading-ahead mode, preserving the legacy behavior.
@@ -111,6 +113,7 @@ public struct ReaderPreferences: Codable, Hashable, Sendable {
     defaultPageCropY: Double = 0,
     reuseTranslations: Bool = false,
     ignoreCache: Bool = false,
+    skipReferences: Bool = false,
     translateFullDocument: Bool = false,
     interactionMode: ReaderInteractionMode = .reading,
     translationSerif: Bool = false,
@@ -157,6 +160,7 @@ public struct ReaderPreferences: Codable, Hashable, Sendable {
     self.defaultPageCropY = Self.normalizedDefaultPageCrop(defaultPageCropY)
     self.reuseTranslations = reuseTranslations
     self.ignoreCache = ignoreCache
+    self.skipReferences = skipReferences
     self.translationMode = translateFullDocument ? .full : translationMode
     self.interactionMode = interactionMode
     self.translationSerif = translationSerif
@@ -220,6 +224,7 @@ public struct ReaderPreferences: Codable, Hashable, Sendable {
     case defaultPageCropY
     case reuseTranslations
     case ignoreCache
+    case skipReferences
     case translationMode
     case interactionMode
     case translationSerif
@@ -287,6 +292,7 @@ public struct ReaderPreferences: Codable, Hashable, Sendable {
       defaultPageCropY: (try? container.decodeIfPresent(Double.self, forKey: .defaultPageCropY)) ?? 0,
       reuseTranslations: try container.decodeIfPresent(Bool.self, forKey: .reuseTranslations) ?? false,
       ignoreCache: try container.decodeIfPresent(Bool.self, forKey: .ignoreCache) ?? false,
+      skipReferences: try container.decodeIfPresent(Bool.self, forKey: .skipReferences) ?? false,
       interactionMode: (try? container.decodeIfPresent(ReaderInteractionMode.self, forKey: .interactionMode)) ?? .reading,
       translationSerif: try container.decodeIfPresent(Bool.self, forKey: .translationSerif) ?? false,
       translationFont: try container.decodeIfPresent(String.self, forKey: .translationFont) ?? "",

@@ -252,3 +252,92 @@ func pageTranslationPipelineCloseDoesNotRepopulateCancelledState() async throws 
   try await Task.sleep(nanoseconds: 50_000_000)
   #expect(await pipeline.state(pageIndex: 0) == nil)
 }
+
+/// Four US Letter pages. The third page ends its body text with a "References" heading.
+private func makeReferencesPDF() -> Data {
+  let data = NSMutableData()
+  let consumer = CGDataConsumer(data: data)!
+  var mediaBox = CGRect(x: 0, y: 0, width: 612, height: 792)
+  let context = CGContext(consumer: consumer, mediaBox: &mediaBox, nil)!
+  func draw(_ text: String, x: CGFloat, y: CGFloat, size: CGFloat, bold: Bool = false) {
+    let font = CTFontCreateWithName((bold ? "Helvetica-Bold" : "Helvetica") as CFString, size, nil)
+    let attributes: [NSAttributedString.Key: Any] = [
+      NSAttributedString.Key(kCTFontAttributeName as String): font
+    ]
+    let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
+    context.textPosition = CGPoint(x: x, y: y)
+    CTLineDraw(line, context)
+  }
+  let pages: [[(String, CGFloat, CGFloat, Bool)]] = [
+    [("The introduction explains the problem in some detail.", 700, 10, false)],
+    [("The method section describes the experiment we ran.", 700, 10, false)],
+    [
+      ("The conclusion summarises what the results showed.", 700, 10, false),
+      ("References", 500, 14, true),
+      ("[1] A. Author. A paper about something. 2020.", 440, 10, false),
+    ],
+    [("[2] B. Author. Another paper about something. 2021.", 700, 10, false)],
+  ]
+  for page in pages {
+    context.beginPDFPage(nil)
+    for (text, y, size, bold) in page {
+      draw(text, x: 72, y: y, size: size, bold: bold)
+    }
+    context.endPDFPage()
+  }
+  context.closePDF()
+  return data as Data
+}
+
+private func finalState(
+  _ pipeline: PageTranslationPipeline,
+  pageIndex: Int,
+  settings: PageTranslationSettings
+) async -> PageTranslationState? {
+  var last: PageTranslationState?
+  for await state in await pipeline.stream(pageIndex: pageIndex, settings: settings) {
+    last = state
+    if state.status == .ready || state.status == .error { break }
+  }
+  return last
+}
+
+@Test
+func pageTranslationPipelineStopsAtTheReferencesHeading() async throws {
+  let provider = PipelineFakeProvider()
+  let cacheDirectory = FileManager.default.temporaryDirectory
+    .appendingPathComponent("reader-core-pipeline-\(UUID().uuidString)", isDirectory: true)
+  defer { try? FileManager.default.removeItem(at: cacheDirectory) }
+  let pipeline = try PageTranslationPipeline(
+    documentData: makeReferencesPDF(),
+    translationService: TranslationService(provider: provider, cacheDirectory: cacheDirectory),
+    pageConcurrency: 1,
+    layoutMaxPages: 4,
+    layoutMaxBytes: 4_000_000
+  )
+  let settings = PageTranslationSettings(
+    documentID: "references",
+    sourceLanguage: "en",
+    targetLanguage: "fr",
+    paragraphConcurrency: 1,
+    translationMode: .reading,
+    skipReferences: true
+  )
+
+  let second = await finalState(pipeline, pageIndex: 1, settings: settings)
+  #expect(second?.paragraphs.allSatisfy { $0.status == .ready } == true)
+  #expect(try await pipeline.referencesStart(through: 2) == nil)
+
+  let third = await finalState(pipeline, pageIndex: 2, settings: settings)
+  let thirdTexts = third?.paragraphs.filter { $0.status == .ready }.map(\.paragraph.text) ?? []
+  #expect(thirdTexts.contains { $0.hasPrefix("The conclusion") })
+  #expect(thirdTexts.contains("References"))
+  #expect(third?.paragraphs.contains { $0.paragraph.text.hasPrefix("[1]") && $0.status == .skipped } == true)
+
+  let fourth = await finalState(pipeline, pageIndex: 3, settings: settings)
+  #expect(fourth?.paragraphs.isEmpty == false)
+  #expect(fourth?.paragraphs.allSatisfy { $0.status == .skipped } == true)
+  #expect(try await pipeline.referencesStart(through: 4) == 3)
+  #expect(!provider.calls.contains { $0.contains("[1]") || $0.contains("[2]") })
+  await pipeline.close()
+}
