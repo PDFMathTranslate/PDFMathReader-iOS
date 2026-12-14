@@ -37,6 +37,31 @@ final class ReaderDocumentOpenModeTests: XCTestCase {
     XCTAssertFalse(reader.showTranslations)
   }
 
+  func testCompareRequestStartsWorkWithoutShowingReaderOverlay() async throws {
+    let reader = try coordinator()
+    XCTAssertEqual(reader.comparePageContent(at: 0).status, .idle)
+    reader.requestCompareTranslation(currentPageIndex: 0, visiblePageIndices: [0])
+    XCTAssertTrue(reader.translationEnabled)
+    XCTAssertFalse(reader.showTranslations)
+    // The pipeline is created asynchronously. Until then the shown page waits
+    // in the queue, and the invalid provider must surface as a page failure
+    // or a configuration error instead of staying queued forever.
+    XCTAssertEqual(reader.comparePageContent(at: 0).status, .queued)
+    var status = reader.comparePageContent(at: 0).status
+    for _ in 0..<100 {
+      if case .failed = status { break }
+      try await Task.sleep(for: .milliseconds(50))
+      status = reader.comparePageContent(at: 0).status
+    }
+    guard case .failed = status else {
+      return XCTFail("Expected a visible failure, got \(status)")
+    }
+    XCTAssertFalse(reader.showTranslations)
+    XCTAssertEqual(reader.comparePageContent(at: 5).status, .idle)
+    reader.retryTranslation(at: 0)
+    XCTAssertNotEqual(reader.comparePageContent(at: 0).status, .idle)
+  }
+
   func testOpenModesSeparateWorkFromVisibilityAndSettingsDoNotResetSessionToggle() throws {
     let background = try coordinator(.originalWithBackgroundTranslation)
     XCTAssertTrue(background.translationEnabled)

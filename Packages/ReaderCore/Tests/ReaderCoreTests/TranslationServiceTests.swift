@@ -11,29 +11,24 @@ private struct TranslationMockHTTPResponse: Sendable {
   var cancellationProbe: TranslationCancellationProbe?
 }
 
-private final class TranslationCancellationProbe: @unchecked Sendable {
-  private let lock = NSLock()
-  private var cancelled = false
+private struct TranslationCancellationProbe: Sendable {
+  let started = AsyncStream<Void>.makeStream()
+  let stopped = AsyncStream<Void>.makeStream()
 
-  var isCancelled: Bool {
-    lock.lock()
-    defer { lock.unlock() }
-    return cancelled
-  }
-
-  func cancel() {
-    lock.lock()
-    cancelled = true
-    lock.unlock()
-  }
-
-  func waitUntilCancelled(timeout: TimeInterval = 2) -> Bool {
-    let deadline = Date().addingTimeInterval(timeout)
-    while Date() < deadline {
-      if isCancelled { return true }
-      Thread.sleep(forTimeInterval: 0.005)
+  func wait(for events: AsyncStream<Void>) async -> Bool {
+    await withTaskGroup(of: Bool.self) { group in
+      group.addTask {
+        var iterator = events.makeAsyncIterator()
+        return await iterator.next() != nil
+      }
+      group.addTask {
+        try? await Task.sleep(for: .seconds(5))
+        return false
+      }
+      let received = await group.next() == true
+      group.cancelAll()
+      return received
     }
-    return isCancelled
   }
 }
 
@@ -57,6 +52,7 @@ private final class TranslationRequestRecorder: @unchecked Sendable {
 private final class TranslationURLProtocol: URLProtocol, @unchecked Sendable {
   private static let lock = NSLock()
   nonisolated(unsafe) private static var handler: (@Sendable (URLRequest) -> TranslationMockHTTPResponse)?
+  private let cancellationProbeLock = NSLock()
   private var cancellationProbe: TranslationCancellationProbe?
 
   static func install(_ handler: @escaping @Sendable (URLRequest) -> TranslationMockHTTPResponse) {
@@ -84,13 +80,9 @@ private final class TranslationURLProtocol: URLProtocol, @unchecked Sendable {
       return
     }
     let response = handler(request)
-    cancellationProbe = response.cancellationProbe
     if let probe = response.cancellationProbe {
-      DispatchQueue.global().async { [weak self] in
-        guard let self else { return }
-        _ = probe.waitUntilCancelled()
-        self.client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
-      }
+      cancellationProbeLock.withLock { cancellationProbe = probe }
+      probe.started.continuation.yield()
       return
     }
     if response.delayNanoseconds > 0 {
@@ -112,7 +104,8 @@ private final class TranslationURLProtocol: URLProtocol, @unchecked Sendable {
   }
 
   override func stopLoading() {
-    cancellationProbe?.cancel()
+    let probe = cancellationProbeLock.withLock { cancellationProbe }
+    probe?.stopped.continuation.yield()
   }
 }
 
@@ -500,25 +493,27 @@ struct TranslationServiceTests {
     }
     let cacheDirectory = translationCacheDirectory()
     defer { try? FileManager.default.removeItem(at: cacheDirectory) }
+    let session = translationTestSession()
+    defer { session.invalidateAndCancel() }
     let provider = try OpenAICompatibleProvider(
       baseURL: URL(string: "https://example.test/v1")!,
       apiKey: "test-key",
-      session: translationTestSession()
+      session: session
     )
     let service = TranslationService(provider: provider, cacheDirectory: cacheDirectory)
     let task = Task {
       try await service.translate(TranslationRequest(text: "Hello", language: "French"))
     }
-    for _ in 0..<100 where recorder.count("/v1/chat/completions") == 0 {
-      try await Task.sleep(nanoseconds: 5_000_000)
-    }
+    defer { task.cancel() }
+    try #require(await probe.wait(for: probe.started.stream), "expected URLProtocol.startLoading()")
+    #expect(recorder.count("/v1/chat/completions") == 1)
     task.cancel()
+    try #require(await probe.wait(for: probe.stopped.stream), "expected URLProtocol.stopLoading()")
     do {
       _ = try await task.value
       Issue.record("expected the translation task to be cancelled")
     } catch {
-      #expect(probe.isCancelled)
+      #expect(error is CancellationError || error as? TranslationProviderError == .cancelled)
     }
-    #expect(probe.isCancelled)
   }
 }

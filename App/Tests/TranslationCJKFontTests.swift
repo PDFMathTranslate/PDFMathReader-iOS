@@ -6,14 +6,21 @@ import XCTest
 
 final class TranslationCJKFontTests: XCTestCase {
   func testSerifChineseGlyphFallbackPreservesLatinFamilyAndWeight() {
-    for bold in [false, true] {
-      let font = ReaderTranslationFont.resolve(name: "Times New Roman", serif: true,
-                                               size: 20, bold: bold, language: "zh-TW")
-      // Precise fits fonts with withSize; the cascade must survive that operation.
-      let names = shapedFonts(font.withSize(16))
-      XCTAssertTrue(names.contains { $0.contains("TimesNewRoman") }, "\(names)")
-      XCTAssertTrue(names.contains("NotoSerifCJKtc-" + (bold ? "Bold" : "Regular")), "\(names)")
-      XCTAssertFalse(names.contains { $0.contains("PingFang") }, "\(names)")
+    let languages = [
+      ("zh-TW", "tc"), ("zh", "sc"), ("zh-Hant", "tc"), ("zh-Hans", "sc"),
+      ("zh-HK", "tc"), ("zh-CN", "sc"), ("zh-Hans-TW", "sc"), ("zh_Hant_CN", "tc"),
+    ]
+    for (language, script) in languages {
+      for bold in [false, true] {
+        let font = ReaderTranslationFont.resolve(name: "Times New Roman", serif: true,
+                                                 size: 20, bold: bold, language: language)
+        // Precise fits fonts with withSize; the cascade must survive that operation.
+        let names = shapedFonts(font.withSize(16))
+        XCTAssertTrue(names.contains { $0.contains("TimesNewRoman") }, "\(language): \(names)")
+        let expected = "NotoSerifCJK\(script)-" + (bold ? "Bold" : "Regular")
+        XCTAssertEqual(names.filter { $0.contains("NotoSerifCJK") }, [expected], "\(language): \(names)")
+        XCTAssertFalse(names.contains { $0.contains("PingFang") }, "\(language): \(names)")
+      }
     }
   }
 
@@ -64,7 +71,7 @@ final class TranslationCJKFontTests: XCTestCase {
 
   private func shapedFonts(_ font: UIFont) -> [String] {
     let line = CTLineCreateWithAttributedString(NSAttributedString(
-      string: "Traditional 繁體中文漢字", attributes: [.font: font]
+      string: "Text 骨", attributes: [.font: font]
     ))
     return (CTLineGetGlyphRuns(line) as! [CTRun]).map {
       let attributes = CTRunGetAttributes($0) as NSDictionary

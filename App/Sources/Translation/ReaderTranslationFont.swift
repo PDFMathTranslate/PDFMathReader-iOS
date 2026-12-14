@@ -1,4 +1,5 @@
 import CoreText
+import os
 import PDFKit
 import ReaderCore
 import UIKit
@@ -6,35 +7,100 @@ import UIKit
 /// Resolve both installed family names and PostScript names, falling back
 /// safely when a saved font is unavailable on this device.
 enum ReaderTranslationFont {
+  private struct FontKey: Hashable {
+    let name: String
+    let serif: Bool
+    let size: CGFloat
+    let bold: Bool
+    let language: String
+  }
+
+  private struct Cache: Sendable {
+    var generation = 0
+    var families: [String: String]?
+    var fonts: [FontKey: UIFont] = [:]
+    var insertionOrder: [FontKey] = []
+  }
+
+  private static let cache = {
+    let cache = OSAllocatedUnfairLock(initialState: Cache())
+    // The observer and cache both live for the process lifetime.
+    _ = NotificationCenter.default.addObserver(
+      forName: Notification.Name(kCTFontManagerRegisteredFontsChangedNotification as String),
+      object: nil, queue: nil
+    ) { _ in
+      cache.withLock { $0 = Cache(generation: $0.generation &+ 1) }
+    }
+    return cache
+  }()
+
   static func resolve(name: String, serif: Bool, size: CGFloat, bold: Bool = false,
                       language: String = "") -> UIFont {
     let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-    let system = UIFont.systemFont(ofSize: size, weight: bold ? .semibold : .regular)
-    let fallback = serif
-      ? UIFont(descriptor: system.fontDescriptor.withDesign(.serif) ?? system.fontDescriptor, size: size)
-      : system
-    let family = UIFont.familyNames.first { $0.caseInsensitiveCompare(name) == .orderedSame }
-    let installed = family.map {
-      UIFont(descriptor: UIFontDescriptor(fontAttributes: [.family: $0]), size: size)
-    } ?? UIFont(name: name, size: size)
-    let primary = installed ?? fallback
-    var traits = primary.fontDescriptor.symbolicTraits
-    if bold { traits.insert(.traitBold) }
-    var descriptor = primary.fontDescriptor.withSymbolicTraits(traits) ?? primary.fontDescriptor
-    if serif {
-      // Latin fonts such as Times do not contain Han glyphs. Without an explicit
-      // cascade iOS substitutes PingFang, even when the serif setting is enabled.
-      // Bundle this fallback because Songti is not installed on every iOS device.
-      let cjkName = bold ? "NotoSerifCJKtc-Bold" : "NotoSerifCJKtc-Regular"
-      if let cjk = UIFont(name: cjkName, size: size) {
-        descriptor = descriptor.addingAttributes([
-          .cascadeList: [cjk.fontDescriptor.addingAttributes(
-            language.isEmpty ? [:] : [UIFontDescriptor.AttributeName(rawValue: kCTFontLanguagesAttribute as String): [language]]
-          )]
-        ])
+    let key = FontKey(name: name, serif: serif, size: size, bold: bold, language: language)
+    let (cachedFont, cachedFamilies, generation) = cache.withLock {
+      ($0.fonts[key], $0.families, $0.generation)
+    }
+    if let cachedFont { return cachedFont }
+
+    // Keep UIKit font work outside the lock. A registry change during a lookup
+    // invalidates its result for subsequent requests.
+    let families: [String: String]?
+    if !name.isEmpty, cachedFamilies == nil {
+      families = Dictionary(UIFont.familyNames.map {
+        ($0.folding(options: .caseInsensitive, locale: nil), $0)
+      }, uniquingKeysWith: { first, _ in first })
+    } else {
+      families = cachedFamilies
+    }
+    let family = families?[name.folding(options: .caseInsensitive, locale: nil)]
+    let font = makeFont(key, family: family)
+    cache.withLock { state in
+      guard state.generation == generation else { return }
+      if state.families == nil { state.families = families }
+      guard state.fonts[key] == nil else { return }
+      if state.insertionOrder.count == 128 {
+        let oldestKey = state.insertionOrder.removeFirst()
+        state.fonts.removeValue(forKey: oldestKey)
+      }
+      state.fonts[key] = font
+      state.insertionOrder.append(key)
+    }
+    return font
+  }
+
+  private static func makeFont(_ key: FontKey, family: String?) -> UIFont {
+    let size = key.size
+    let primary: UIFont
+    if let family {
+      primary = UIFont(descriptor: UIFontDescriptor(fontAttributes: [.family: family]), size: size)
+    } else if !key.name.isEmpty, let installed = UIFont(name: key.name, size: size) {
+      primary = installed
+    } else {
+      let system = UIFont.systemFont(ofSize: size, weight: key.bold ? .semibold : .regular)
+      if key.serif, let serif = system.fontDescriptor.withDesign(.serif) {
+        primary = UIFont(descriptor: serif, size: size)
+      } else {
+        primary = system
       }
     }
-    if !language.isEmpty { descriptor = descriptor.addingAttributes([UIFontDescriptor.AttributeName(rawValue: kCTFontLanguagesAttribute as String): [language]]) }
+    var traits = primary.fontDescriptor.symbolicTraits
+    if key.bold { traits.insert(.traitBold) }
+    var descriptor = primary.fontDescriptor.withSymbolicTraits(traits) ?? primary.fontDescriptor
+    let languageAttributes: [UIFontDescriptor.AttributeName: Any] = key.language.isEmpty
+      ? [:] : [UIFontDescriptor.AttributeName(rawValue: kCTFontLanguagesAttribute as String): [key.language]]
+    if key.serif {
+      // Match the Chinese script for Han glyphs missing from the primary font.
+      // Keep the existing Traditional fallback when no Chinese script is known.
+      let script = Locale.Language(identifier: key.language).script?.identifier
+      let family = script == "Hans" ? "NotoSerifCJKsc" : "NotoSerifCJKtc"
+      let face = key.bold ? "Bold" : "Regular"
+      if let cjk = UIFont(name: "\(family)-\(face)", size: size) {
+        let cascade = cjk.fontDescriptor.addingAttributes(languageAttributes)
+        descriptor = descriptor.addingAttributes([.cascadeList: [cascade]])
+      }
+    }
+    if !languageAttributes.isEmpty { descriptor = descriptor.addingAttributes(languageAttributes) }
     return UIFont(descriptor: descriptor, size: size)
   }
 }

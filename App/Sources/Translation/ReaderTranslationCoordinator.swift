@@ -66,6 +66,7 @@ final class ReaderTranslationCoordinator: ObservableObject, ReaderPageOverlayPro
     TranslationCacheManagement().scope(documentID: documentID)
   }
   private var sourcePreparationTask: Task<Void, Never>?
+  private var sourcePreparationFinished = false
   private var languageSample = ""
   private var currentPageIndex: Int?
   private var visiblePageIndices: [Int] = []
@@ -496,9 +497,11 @@ final class ReaderTranslationCoordinator: ObservableObject, ReaderPageOverlayPro
         }
       }
       guard let prepared else {
+        self.sourcePreparationFinished = true
         self.configurationMessage = L10n.string("ios.serializeTranslationFailed")
         return
       }
+      self.sourcePreparationFinished = true
       self.documentData = prepared.data
       self.languageSample = prepared.languageSample
       self.configureWhenActive()
@@ -873,6 +876,93 @@ final class ReaderTranslationCoordinator: ObservableObject, ReaderPageOverlayPro
     )
   }
 
+  // MARK: Side-by-side comparison
+
+  /// The comparison view shows translations without changing the reader's
+  /// overlay visibility. Opening it starts translation work for the pages it
+  /// shows, using the same pipeline and cache as the reader.
+  func requestCompareTranslation(currentPageIndex: Int, visiblePageIndices: [Int]) {
+    guard (0..<document.pageCount).contains(currentPageIndex) else { return }
+    if !translationEnabled {
+      translationEnabled = true
+      configure()
+    }
+    let previousCurrent = self.currentPageIndex
+    let previousVisible = self.visiblePageIndices
+    updateViewport(currentPageIndex: currentPageIndex, visiblePageIndices: visiblePageIndices)
+    if previousCurrent == self.currentPageIndex, previousVisible == self.visiblePageIndices {
+      // An unchanged viewport still needs a request after enabling, or after
+      // the reader's own viewport update arrived before the pipeline existed.
+      scheduleViewport()
+    }
+  }
+
+  /// One page of comparison content. Cheap enough to call from a lazy row.
+  func comparePageContent(at pageIndex: Int) -> ReaderComparePageContent {
+    guard (0..<document.pageCount).contains(pageIndex) else {
+      return ReaderComparePageContent(blocks: [], replacementData: nil, status: .idle)
+    }
+    let state = latestStates[pageIndex]
+    let blocks: [ExportParagraphBlock] = state?.paragraphs.compactMap { value in
+      guard let translation = value.translation?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !translation.isEmpty
+      else { return nil }
+      return ExportParagraphBlock(
+        x: value.paragraph.x,
+        y: value.paragraph.y,
+        width: value.paragraph.width,
+        height: value.paragraph.height,
+        translation: translation,
+        fontSize: value.paragraph.fontSize,
+        bold: value.paragraph.bold,
+        textAlign: value.paragraph.textAlign
+      )
+    } ?? []
+    let replacement = remotePageDataByPage[pageIndex]
+    return ReaderComparePageContent(
+      blocks: blocks,
+      replacementData: replacement,
+      status: compareStatus(at: pageIndex, state: state, hasReplacement: replacement != nil)
+    )
+  }
+
+  private func compareStatus(
+    at pageIndex: Int, state: PageTranslationState?, hasReplacement: Bool
+  ) -> ReaderComparePageStatus {
+    guard translationEnabled else { return .idle }
+    if hasReplacement { return .ready }
+    if let fraction = remoteProgressByPage[pageIndex] { return .translating(fraction) }
+    if let state {
+      switch state.status {
+      case .queued: return .queued
+      case .extracting, .translating: return .translating(state.progress)
+      case .ready: return .ready
+      case .error: return .failed(state.error)
+      case .idle, .cancelled: break
+      }
+    }
+    if remoteTasks[pageIndex] != nil || pageTasks[pageIndex] != nil { return .translating(nil) }
+    if let configurationMessage { return .failed(configurationMessage) }
+    let requested = Set(visiblePageIndices).union(currentPageIndex.map { [$0] } ?? [])
+    return requested.contains(pageIndex) ? .queued : .idle
+  }
+
+  /// Retries one failed page without discarding the rest of the document.
+  func retryTranslation(at pageIndex: Int) {
+    guard (0..<document.pageCount).contains(pageIndex) else { return }
+    guard translationEnabled, pipeline != nil else {
+      requestCompareTranslation(currentPageIndex: pageIndex, visiblePageIndices: [pageIndex])
+      return
+    }
+    latestStates[pageIndex] = nil
+    if preferences.engine == .ultraFast {
+      startUltraFast(for: pageIndex, schedulePage: true)
+    } else {
+      startMathKernelTranslation(for: pageIndex)
+    }
+    requestRender(for: pageIndex, revision: true)
+  }
+
   func overlayView(for page: PDFPage, in pdfView: PDFView) -> UIView? {
     // Annotation edits swap in a new PDFDocument with the same pages, so the
     // live view's document, not the original one, owns `page`.
@@ -970,7 +1060,11 @@ final class ReaderTranslationCoordinator: ObservableObject, ReaderPageOverlayPro
       return
     }
     guard let documentData, !documentData.isEmpty else {
-      configurationMessage = L10n.string("ios.serializeTranslationFailed")
+      // Source bytes are prepared off the main actor. Until that finishes the
+      // empty data means "not ready yet"; configureWhenActive() runs again
+      // once preparation completes.
+      configurationMessage = sourcePreparationFinished
+        ? L10n.string("ios.serializeTranslationFailed") : nil
       return
     }
     configurationMessage = nil

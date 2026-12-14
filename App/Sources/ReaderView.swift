@@ -363,22 +363,37 @@ struct ReaderView: View {
       drawings: drawingModel,
       request: $exportRequest
     )
-    .sheet(isPresented: $isComparePresented) {
-      if let coordinator = model.translationCoordinator {
-        NavigationStack {
-          ReaderCompareView(
-            document: document,
-            coordinator: coordinator,
-            currentPage: Binding(
-              get: { model.readingState.page },
-              set: { model.goToPage($0) }
-            ),
-            onShowOverlay: model.toggleTranslations
-          )
-          .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-              Button(L10n.string("search.done")) { isComparePresented = false }
-            }
+    // iPad sheets report a compact width, which would hide the two columns.
+    // Use the whole window whenever the reader itself has a regular width.
+    .sheet(isPresented: comparePresentation(fullScreen: false)) { compareContent(document: document) }
+    .fullScreenCover(isPresented: comparePresentation(fullScreen: true)) { compareContent(document: document) }
+  }
+
+  private func comparePresentation(fullScreen: Bool) -> Binding<Bool> {
+    Binding(
+      get: { isComparePresented && (horizontalSizeClass == .regular) == fullScreen },
+      set: { if !$0 { isComparePresented = false } }
+    )
+  }
+
+  @ViewBuilder private func compareContent(document: PDFDocument) -> some View {
+    if let coordinator = model.translationCoordinator {
+      NavigationStack {
+        ReaderCompareView(
+          document: document,
+          coordinator: coordinator,
+          currentPage: Binding(
+            get: { model.readingState.page },
+            set: { model.goToPage($0) }
+          ),
+          onShowOverlay: {
+            model.toggleTranslations()
+            isComparePresented = false
+          }
+        )
+        .toolbar {
+          ToolbarItem(placement: .confirmationAction) {
+            Button(L10n.string("search.done")) { isComparePresented = false }
           }
         }
       }
